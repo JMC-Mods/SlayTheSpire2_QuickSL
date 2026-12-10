@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.9.2] - 2026-12-10
+### Fixed
+- Fixed an issue where multiplayer reloads could lose save data added or modified by other mods. QuickSL now transfers saves the same way the game does when resuming a multiplayer run.
+
 ## [1.9.0] - 2026-11-13
 ### Fixed
 - Adapted to the merchant synchronizer introduced in game `0.113.0`.
