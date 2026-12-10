@@ -1,13 +1,11 @@
 using JmcModLib.Utils;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
-using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
-using System.Text;
 
 namespace QuickSL.Core;
 
-internal sealed class QuickSlRunSavePayloadService
+internal sealed class QuickSlRunSaveService
 {
     public async Task<SerializableRun?> LoadLocalMultiplayerRunSaveAsync(INetGameService netService)
     {
@@ -44,75 +42,9 @@ internal sealed class QuickSlRunSavePayloadService
         }
     }
 
-    public string? TrySerializeRunSavePayload(SerializableRun runSave)
-    {
-        try
-        {
-            string json = JsonSerializationUtility.ToJson(runSave);
-            int byteCount = Encoding.UTF8.GetByteCount(json);
-            if (byteCount > QuickSlExecuteMessage.MaxRunSaveJsonBytes)
-            {
-                ModLogger.Warn(
-                    $"多人快速 SL 失败：多人存档同步数据过大，大小={byteCount} 字节，上限={QuickSlExecuteMessage.MaxRunSaveJsonBytes} 字节。");
-                return null;
-            }
-
-            ModLogger.Debug($"多人快速 SL：已生成主机存档同步数据，大小={byteCount} 字节。");
-            return json;
-        }
-        catch (Exception ex)
-        {
-            ModLogger.Error("多人快速 SL：序列化主机多人存档失败。", ex);
-            return null;
-        }
-    }
-
-    public SerializableRun? TryDeserializeRunSavePayload(string runSaveJson)
-    {
-        if (string.IsNullOrWhiteSpace(runSaveJson))
-        {
-            ModLogger.Warn("多人快速 SL：主机未发送多人存档数据。");
-            return null;
-        }
-
-        ReadSaveResult<SerializableRun> readResult = JsonSerializationUtility.FromJson<SerializableRun>(runSaveJson);
-        if (!readResult.Success || readResult.SaveData == null)
-        {
-            ModLogger.Warn($"多人快速 SL：解析主机多人存档失败，状态={readResult.Status}。");
-            return null;
-        }
-
-        return readResult.SaveData;
-    }
-
-    public async Task<SerializableRun?> PrepareRemoteRunSaveForLocalLoadAsync(
+    public async Task MergeLocalPreFinishedRoomRewardsAsync(
         SerializableRun hostRunSave,
-        INetGameService netService)
-    {
-        if (netService.Type == NetGameType.Client)
-        {
-            await TryMergeLocalPreFinishedRoomRewardsAsync(hostRunSave, netService);
-        }
-
-        return TryCanonicalizeRunSave(hostRunSave, netService.NetId);
-    }
-
-    private SerializableRun? TryCanonicalizeRunSave(SerializableRun runSave, ulong localPlayerId)
-    {
-        try
-        {
-            return RunManager.CanonicalizeSave(runSave, localPlayerId);
-        }
-        catch (Exception ex)
-        {
-            ModLogger.Error($"多人快速 SL：主机存档不包含本地玩家 {localPlayerId}，无法载入。", ex);
-            return null;
-        }
-    }
-
-    private async Task TryMergeLocalPreFinishedRoomRewardsAsync(
-        SerializableRun hostRunSave,
-        INetGameService netService)
+        INetClientGameService netService)
     {
         SerializableRoom? hostRoom = hostRunSave.PreFinishedRoom;
         if (hostRoom == null)

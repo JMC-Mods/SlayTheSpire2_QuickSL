@@ -35,14 +35,13 @@ internal sealed class QuickSlMultiplayerReloader(QuickSlMultiplayerController co
 
     private QuickSlMultiplayerContext Context => controller.Context;
 
-    private QuickSlRunSavePayloadService SavePayload => controller.SavePayload;
-
     private QuickSlLoadBarrierCoordinator Barrier => controller.Barrier;
 
     public async Task ExecuteLocalMultiplayerQuickSlAsync(
         uint requestId,
-        IReadOnlyCollection<ulong>? connectedPlayerIdsOverride = null,
-        SerializableRun? runSaveOverride = null)
+        IReadOnlyCollection<ulong> connectedPlayers,
+        SerializableRun runSave,
+        RunState runState)
     {
         if (!await reloadLock.WaitAsync(TimeSpan.Zero))
         {
@@ -63,23 +62,12 @@ internal sealed class QuickSlMultiplayerReloader(QuickSlMultiplayerController co
                 return;
             }
 
-            HashSet<ulong> connectedPlayerIds = connectedPlayerIdsOverride == null
-                ? Context.GetConnectedRunPlayerIds(runManager, originalNetService)
-                : [.. connectedPlayerIdsOverride];
+            HashSet<ulong> connectedPlayerIds = [.. connectedPlayers];
             connectedPlayerIds.Add(originalNetService.NetId);
             IReadOnlyDictionary<ulong, QuickSlLobbyPlayerState> playerStateById =
                 QuickSlLobbyCompat.CaptureRunLobbyPlayerStates(runManager.RunLobby);
             setupBarrierState = Barrier.PrepareHostSetupBarrier(requestId, originalNetService, connectedPlayerIds);
 
-            SerializableRun? runSave = runSaveOverride == null
-                ? await SavePayload.LoadLocalMultiplayerRunSaveAsync(originalNetService)
-                : await SavePayload.PrepareRemoteRunSaveForLocalLoadAsync(runSaveOverride, originalNetService);
-            if (runSave == null)
-            {
-                return;
-            }
-
-            RunState runState = RunState.FromSerializable(runSave);
             // 代理生成只依赖运行时接口，应在取消队列和拆除旧同步器之前完成。
             // 即使未来遇到未知接口形态，也能在不破坏当前联机局的情况下中止。
             INetGameService protectedNetService =

@@ -6,7 +6,7 @@ namespace QuickSL.Core;
 internal static class QuickSlMultiplayerFeature
 {
     internal const string FeatureId = "quick-sl.multiplayer";
-    internal const string CompatibilityVersion = "1";
+    internal const string CompatibilityVersion = "3";
 
     private static OptionalNetworkFeatureHandle? handle;
 

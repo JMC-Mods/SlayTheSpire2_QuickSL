@@ -1,6 +1,7 @@
 using JmcModLib.Utils;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using QuickSL.UI;
@@ -14,8 +15,6 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
     private QuickSlMultiplayerContext Context => controller.Context;
 
     private QuickSlNetworkSender Sender => controller.Sender;
-
-    private QuickSlRunSavePayloadService SavePayload => controller.SavePayload;
 
     private QuickSlMultiplayerReloader Reloader => controller.Reloader;
 
@@ -44,9 +43,9 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return Task.CompletedTask;
         }
 
-        if (State.ActiveClientRequestId.HasValue)
+        if (State.ActiveClientRequestId.HasValue || State.PendingClientSave != null)
         {
-            ModLogger.Warn("多人快速 SL：已有主机确认请求正在等待处理，暂不重复发起。");
+            ModLogger.Warn("多人快速 SL：已有主机请求正在处理，暂不重复发起。");
             return Task.CompletedTask;
         }
 
@@ -107,6 +106,16 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return;
         }
 
+        if (initiateState.HostRequestId is uint previousId)
+        {
+            if (message.Approved || previousId != message.HostRequestId)
+            {
+                return;
+            }
+
+            ClearClientRequest(previousId);
+        }
+
         QuickSlPopupService.CloseWaiting(message.ClientRequestId);
 
         if (!message.Approved)
@@ -124,7 +133,15 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return;
         }
 
+        if (State.PendingClientSave != null || State.ActiveClientRequestId.HasValue)
+        {
+            State.ClientInitiateState = null;
+            ModLogger.Warn($"多人快速 SL：已有其他主机请求，忽略重叠的发起回复，RequestId={message.HostRequestId}。");
+            return;
+        }
+
         initiateState.HostRequestId = message.HostRequestId;
+        State.PendingClientSave = new ClientSaveTransfer(message.HostRequestId);
         if (message.WaitingForOtherPlayers)
         {
             QuickSlPopupService.ShowWaitingForPlayers(message.HostRequestId);
@@ -146,13 +163,6 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return;
         }
 
-        if (Context.IsCombatStateSyncInProgress(runManager))
-        {
-            ModLogger.Warn("多人快速 SL：当前多人状态同步尚未完成，已拒绝主机请求。");
-            Sender.SendClientVote(message.RequestId, approved: false);
-            return;
-        }
-
         if (netService.Type != NetGameType.Client || netService is not INetClientGameService clientService)
         {
             ModLogger.Warn("多人快速 SL：非客机收到确认请求，已忽略。");
@@ -165,15 +175,97 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return;
         }
 
-        if (State.ActiveClientRequestId.HasValue)
+        if (State.ActiveClientRequestId == message.RequestId || State.PendingClientSave?.RequestId == message.RequestId)
         {
-            ModLogger.Warn("多人快速 SL：已有确认弹窗正在等待处理，拒绝新的请求。");
+            return;
+        }
+
+        if (Context.IsCombatStateSyncInProgress(runManager))
+        {
+            ModLogger.Warn("多人快速 SL：当前多人状态同步尚未完成，已拒绝主机请求。");
+            Sender.SendClientVote(message.RequestId, approved: false);
+            return;
+        }
+
+        if (State.ActiveClientRequestId.HasValue || State.PendingClientSave != null)
+        {
+            ModLogger.Warn("多人快速 SL：已有确认或存档接收请求正在处理，拒绝新的请求。");
             Sender.SendClientVote(message.RequestId, approved: false);
             return;
         }
 
         State.ActiveClientRequestId = message.RequestId;
         _ = RespondToHostRequestAsync(message);
+    }
+
+    public void HandleNativeRunSave(ClientLoadJoinResponseMessage message, ulong senderId)
+    {
+        // 普通加入大厅也使用同一原版消息。只有当前主机发来的已批准请求才属于热重载。
+        if (State.PendingClientSave is not { ConnectedPlayerIds: null } transfer ||
+            !Context.TryGetCurrentClientServiceForHost(senderId, out INetClientGameService? clientService))
+        {
+            return;
+        }
+
+        _ = TaskHelper.RunSafely(PrepareNativeRunSaveAsync(transfer, message, clientService, senderId));
+    }
+
+    private async Task PrepareNativeRunSaveAsync(
+        ClientSaveTransfer transfer,
+        ClientLoadJoinResponseMessage message,
+        INetClientGameService clientService,
+        ulong hostId)
+    {
+        RunState? prepared = null;
+        try
+        {
+            ulong[] connectedPlayerIds = QuickSlLobbyCompat.GetSaveResponsePlayerIds(message);
+            HashSet<ulong> roster = [.. connectedPlayerIds];
+            if (roster.Count != connectedPlayerIds.Length || !roster.Contains(hostId) ||
+                !roster.Contains(clientService.NetId) || message.serializableRun?.Players == null ||
+                !roster.IsSubsetOf(message.serializableRun.Players.Select(player => player.NetId)) ||
+                !roster.IsSubsetOf(Context.GetConnectedRunPlayerIds(RunManager.Instance, clientService)))
+            {
+                throw new InvalidDataException("原版存档响应中的在线名单与当前跑局不符。");
+            }
+
+            // 在异步准备前标记已收包，避免同一请求重复处理或提前执行。
+            transfer.ConnectedPlayerIds = connectedPlayerIds;
+            await controller.RunSave.MergeLocalPreFinishedRoomRewardsAsync(message.serializableRun, clientService);
+            // 与原版客机续局一样，从消息中的同一个存档对象恢复模组附加的数据。
+            prepared = RunState.FromSerializable(message.serializableRun);
+        }
+        catch (Exception ex)
+        {
+            ModLogger.Error($"多人快速 SL：准备原版联机存档失败，RequestId={transfer.RequestId}。", ex);
+        }
+
+        if (!ReferenceEquals(State.PendingClientSave, transfer))
+        {
+            return;
+        }
+
+        if (!Context.TryGetCurrentClientServiceForHost(hostId, out var currentService) ||
+            !ReferenceEquals(currentService, clientService))
+        {
+            ClearClientRequest(transfer.RequestId);
+            return;
+        }
+
+        transfer.RunSave = message.serializableRun;
+        transfer.RunState = prepared;
+        bool accepted = prepared != null;
+        bool sent = Sender.TrySendClientMessage(clientService, new QuickSlSaveReceivedMessage
+        {
+            RequestId = transfer.RequestId,
+            Accepted = accepted
+        });
+        if (!accepted || !sent)
+        {
+            ClearClientRequest(transfer.RequestId);
+        }
+
+        ModLogger.Info($"多人快速 SL：已收到原版联机存档，RequestId={transfer.RequestId}，准备成功={accepted}，回执已发送={sent}。");
     }
 
     public void HandleQuickSlExecute(QuickSlExecuteMessage message, ulong senderId)
@@ -184,17 +276,15 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return;
         }
 
-        QuickSlPopupService.CloseWaiting(message.RequestId);
-        State.ActiveClientRequestId = null;
-        State.ClientInitiateState = null;
-        SerializableRun? runSave = SavePayload.TryDeserializeRunSavePayload(message.RunSaveJson);
-        if (runSave == null)
+        if (State.PendingClientSave is not { ConnectedPlayerIds: { } connectedPlayerIds, RunSave: { } runSave, RunState: { } runState } transfer ||
+            transfer.RequestId != message.RequestId)
         {
-            ModLogger.Warn($"多人快速 SL：主机执行消息缺少有效存档，RequestId={message.RequestId}。");
+            ModLogger.Warn($"多人快速 SL：本机尚无该请求的就绪存档，忽略执行消息，RequestId={message.RequestId}。");
             return;
         }
 
-        _ = Reloader.ExecuteLocalMultiplayerQuickSlAsync(message.RequestId, message.ConnectedPlayerIds, runSave);
+        ClearClientRequest(message.RequestId);
+        _ = Reloader.ExecuteLocalMultiplayerQuickSlAsync(message.RequestId, connectedPlayerIds, runSave, runState);
     }
 
     public void HandleQuickSlCancel(QuickSlCancelMessage message, ulong senderId)
@@ -204,12 +294,7 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
             return;
         }
 
-        if (State.ActiveClientRequestId == message.RequestId)
-        {
-            State.ActiveClientRequestId = null;
-        }
-
-        QuickSlPopupService.CloseWaiting(message.RequestId);
+        ClearClientRequest(message.RequestId);
 
         if (State.ClientLoadBarrierState?.RequestId == message.RequestId)
         {
@@ -221,12 +306,6 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
         {
             State.ClientRunBeginBarrierState.Cancel();
             State.ClientRunBeginBarrierState = null;
-        }
-
-        if (State.ClientInitiateState?.HostRequestId == message.RequestId ||
-            State.ClientInitiateState?.HostRequestId == null)
-        {
-            State.ClientInitiateState = null;
         }
 
         if (message.Reason == QuickSlCancelReason.Rejected)
@@ -242,6 +321,26 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
         }
 
         ModLogger.Warn($"多人快速 SL：主机取消了本次 SL，原因={message.Reason}。");
+    }
+
+    private void ClearClientRequest(uint requestId)
+    {
+        if (State.PendingClientSave?.RequestId == requestId)
+        {
+            State.PendingClientSave = null;
+        }
+
+        if (State.ActiveClientRequestId == requestId)
+        {
+            State.ActiveClientRequestId = null;
+        }
+
+        if (State.ClientInitiateState?.HostRequestId == requestId)
+        {
+            State.ClientInitiateState = null;
+        }
+
+        QuickSlPopupService.CloseWaiting(requestId);
     }
 
     private async Task RespondToHostRequestAsync(QuickSlRequestMessage message)
@@ -267,14 +366,26 @@ internal sealed class QuickSlClientFlow(QuickSlMultiplayerController controller)
                 return;
             }
 
-            Sender.SendClientVote(message.RequestId, approved);
-            ModLogger.Info($"多人快速 SL：已向主机发送确认结果，Approved={approved}。");
+            if (approved)
+            {
+                State.PendingClientSave = new ClientSaveTransfer(message.RequestId);
+            }
+
+            if (Sender.SendClientVote(message.RequestId, approved))
+            {
+                ModLogger.Info($"多人快速 SL：已向主机发送确认结果，Approved={approved}。");
+            }
+            else
+            {
+                ClearClientRequest(message.RequestId);
+            }
         }
         catch (Exception ex)
         {
             ModLogger.Error("多人快速 SL：处理主机确认请求失败。", ex);
             if (State.ActiveClientRequestId == message.RequestId)
             {
+                ClearClientRequest(message.RequestId);
                 Sender.SendClientVote(message.RequestId, approved: false);
             }
         }

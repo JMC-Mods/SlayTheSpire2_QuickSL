@@ -1,6 +1,7 @@
 using JmcModLib.Utils;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using QuickSL.UI;
@@ -16,7 +17,7 @@ internal sealed class QuickSlHostFlow(QuickSlMultiplayerController controller)
 
     private QuickSlNetworkSender Sender => controller.Sender;
 
-    private QuickSlRunSavePayloadService SavePayload => controller.SavePayload;
+    private QuickSlRunSaveService RunSave => controller.RunSave;
 
     private QuickSlMultiplayerReloader Reloader => controller.Reloader;
 
@@ -261,7 +262,7 @@ internal sealed class QuickSlHostFlow(QuickSlMultiplayerController controller)
             return false;
         }
 
-        if (State.HostLoadBarrierState != null)
+        if (State.SaveReceiptBarrier != null || State.HostLoadBarrierState != null)
         {
             ModLogger.Warn("多人快速 SL 已在等待客机载入准备，忽略重复触发。");
             return false;
@@ -282,13 +283,13 @@ internal sealed class QuickSlHostFlow(QuickSlMultiplayerController controller)
 
         if (remotePlayerIds.Length == 0)
         {
-            SerializableRun? runSave = await SavePayload.LoadLocalMultiplayerRunSaveAsync(hostService);
+            SerializableRun? runSave = await RunSave.LoadLocalMultiplayerRunSaveAsync(hostService);
             if (runSave == null)
             {
                 return;
             }
 
-            await Reloader.ExecuteLocalMultiplayerQuickSlAsync(requestId, connectedPlayerIds, runSave);
+            await Reloader.ExecuteLocalMultiplayerQuickSlAsync(requestId, connectedPlayerIds, runSave, RunState.FromSerializable(runSave));
             return;
         }
 
@@ -357,27 +358,26 @@ internal sealed class QuickSlHostFlow(QuickSlMultiplayerController controller)
             ModLogger.Info("多人快速 SL：除发起客机外没有其他客机需要确认。");
         }
 
-        SerializableRun? approvedRunSave = await SavePayload.LoadLocalMultiplayerRunSaveAsync(hostService);
-        if (approvedRunSave == null)
+        await SendSaveAndReloadAsync(hostService, requestId, remotePlayerIds, connectedPlayerIds);
+    }
+
+    public void HandleSaveReceived(QuickSlSaveReceivedMessage message, ulong senderId)
+    {
+        HostLoadBarrierState? receipts = State.SaveReceiptBarrier;
+        if (receipts?.RequestId != message.RequestId || !receipts.ExpectedPlayers.Contains(senderId))
         {
-            Sender.SendCancel(hostService, requestId, QuickSlCancelReason.InvalidState, remotePlayerIds);
             return;
         }
 
-        string? runSaveJson = SavePayload.TrySerializeRunSavePayload(approvedRunSave);
-        if (runSaveJson == null)
+        if (message.Accepted)
         {
-            Sender.SendCancel(hostService, requestId, QuickSlCancelReason.InvalidState, remotePlayerIds);
-            return;
+            receipts.MarkReady(senderId);
         }
-
-        await ExecuteApprovedHostReloadAsync(
-            hostService,
-            requestId,
-            remotePlayerIds,
-            connectedPlayerIds,
-            approvedRunSave,
-            runSaveJson);
+        else
+        {
+            ModLogger.Warn($"多人快速 SL：客机 {senderId} 无法载入原版存档，RequestId={message.RequestId}。");
+            receipts.Cancel();
+        }
     }
 
     private async Task RunVoteTimeoutAsync(HostVoteState voteState)
@@ -399,34 +399,84 @@ internal sealed class QuickSlHostFlow(QuickSlMultiplayerController controller)
         }
     }
 
-    private async Task ExecuteApprovedHostReloadAsync(
+    private async Task SendSaveAndReloadAsync(
         INetHostGameService hostService,
         uint requestId,
         IReadOnlyCollection<ulong> remotePlayerIds,
-        IReadOnlyCollection<ulong> connectedPlayerIds,
-        SerializableRun runSave,
-        string runSaveJson)
+        HashSet<ulong> connectedPlayerIds)
     {
-        HostLoadBarrierState? loadBarrierState = remotePlayerIds.Count > 0
-            ? new HostLoadBarrierState(requestId, remotePlayerIds)
-            : null;
-
-        if (loadBarrierState != null)
-        {
-            State.HostLoadBarrierState = loadBarrierState;
-        }
-
+        var receipts = new HostLoadBarrierState(requestId, remotePlayerIds);
+        State.SaveReceiptBarrier = receipts;
         try
         {
-            Sender.SendExecute(hostService, requestId, remotePlayerIds, connectedPlayerIds, runSaveJson);
-            ModLogger.Info($"多人快速 SL：已通知 {remotePlayerIds.Count} 个客机同步执行。");
-            await Reloader.ExecuteLocalMultiplayerQuickSlAsync(requestId, connectedPlayerIds, runSave);
+            SerializableRun? runSave = await RunSave.LoadLocalMultiplayerRunSaveAsync(hostService);
+            if (!ReferenceEquals(State.SaveReceiptBarrier, receipts))
+            {
+                return;
+            }
+            if (runSave == null)
+            {
+                Sender.SendCancel(hostService, requestId, QuickSlCancelReason.InvalidState, remotePlayerIds);
+                return;
+            }
+
+            // 发与原版续局相同的顶层消息，让游戏与模组都能参与完整消息的读写。
+            ClientLoadJoinResponseMessage response = QuickSlLobbyCompat.CreateSaveResponse(
+                runSave, connectedPlayerIds, RunManager.Instance.RunLobby);
+            foreach (ulong playerId in remotePlayerIds)
+            {
+                hostService.SendMessage(response, playerId);
+            }
+            ModLogger.Info($"多人快速 SL：已通过原版 {nameof(ClientLoadJoinResponseMessage)} 发送存档，RequestId={requestId}，客机数={remotePlayerIds.Count}。");
+
+            // 存档读取失败或传输超时时，玩家仍然处于原来的场景，可以取消后重试。
+            RunState runState = RunState.FromSerializable(runSave);
+            await receipts.WaitAsync(QuickSlMultiplayerController.LoadBarrierTimeout);
+            if (!ReferenceEquals(State.SaveReceiptBarrier, receipts))
+            {
+                return;
+            }
+            if (!connectedPlayerIds.SetEquals(Context.GetConnectedRunPlayerIds(RunManager.Instance, hostService)))
+            {
+                Sender.SendCancel(hostService, requestId, QuickSlCancelReason.InvalidState, remotePlayerIds);
+                ModLogger.Warn($"多人快速 SL：存档传输期间在线玩家发生变化，已取消 RequestId={requestId}。");
+                return;
+            }
+
+            var loadBarrier = new HostLoadBarrierState(requestId, remotePlayerIds);
+            State.HostLoadBarrierState = loadBarrier;
+            try
+            {
+                var execute = new QuickSlExecuteMessage { RequestId = requestId };
+                foreach (ulong playerId in remotePlayerIds)
+                {
+                    hostService.SendMessage(execute, playerId);
+                }
+                await Reloader.ExecuteLocalMultiplayerQuickSlAsync(requestId, connectedPlayerIds, runSave, runState);
+            }
+            finally
+            {
+                if (ReferenceEquals(State.HostLoadBarrierState, loadBarrier))
+                {
+                    State.HostLoadBarrierState = null;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(State.SaveReceiptBarrier, receipts))
+            {
+                Sender.SendCancel(hostService, requestId,
+                    ex is TimeoutException ? QuickSlCancelReason.Timeout : QuickSlCancelReason.InvalidState,
+                    remotePlayerIds);
+                ModLogger.Error($"多人快速 SL：原版存档同步失败，RequestId={requestId}。", ex);
+            }
         }
         finally
         {
-            if (ReferenceEquals(State.HostLoadBarrierState, loadBarrierState))
+            if (ReferenceEquals(State.SaveReceiptBarrier, receipts))
             {
-                State.HostLoadBarrierState = null;
+                State.SaveReceiptBarrier = null;
             }
         }
     }

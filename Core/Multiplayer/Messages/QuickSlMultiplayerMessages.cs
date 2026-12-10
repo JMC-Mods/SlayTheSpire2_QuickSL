@@ -1,7 +1,6 @@
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 using MegaCrit.Sts2.Core.Multiplayer.Transport;
-using System.Text;
 
 namespace QuickSL.Core;
 
@@ -138,14 +137,10 @@ internal struct QuickSlVoteMessage : IQuickSlNetworkMessage
     }
 }
 
-internal struct QuickSlExecuteMessage : IQuickSlNetworkMessage
+internal struct QuickSlSaveReceivedMessage : IQuickSlNetworkMessage
 {
-    private const int MaxParticipantCount = 32;
-    public const int MaxRunSaveJsonBytes = 1024 * 1024;
-
     public uint RequestId;
-    public ulong[] ConnectedPlayerIds;
-    public string RunSaveJson;
+    public bool Accepted;
 
     public bool ShouldBroadcast => false;
     public NetTransferMode Mode => NetTransferMode.Reliable;
@@ -155,57 +150,33 @@ internal struct QuickSlExecuteMessage : IQuickSlNetworkMessage
     public void Serialize(PacketWriter writer)
     {
         writer.WriteUInt(RequestId);
-        WriteBoundedString(writer, RunSaveJson ?? string.Empty);
-        ulong[] connectedPlayerIds = ConnectedPlayerIds ?? [];
-        writer.WriteInt(connectedPlayerIds.Length);
-        foreach (ulong playerId in connectedPlayerIds)
-        {
-            writer.WriteULong(playerId);
-        }
+        writer.WriteBool(Accepted);
     }
 
     public void Deserialize(PacketReader reader)
     {
         RequestId = reader.ReadUInt();
-        RunSaveJson = ReadBoundedString(reader);
-        int participantCount = reader.ReadInt();
-        if (participantCount is < 0 or > MaxParticipantCount)
-        {
-            throw new InvalidDataException($"Invalid QuickSL participant count: {participantCount}");
-        }
+        Accepted = reader.ReadBool();
+    }
+}
 
-        ConnectedPlayerIds = new ulong[participantCount];
-        for (int i = 0; i < ConnectedPlayerIds.Length; i++)
-        {
-            ConnectedPlayerIds[i] = reader.ReadULong();
-        }
+internal struct QuickSlExecuteMessage : IQuickSlNetworkMessage
+{
+    public uint RequestId;
+
+    public bool ShouldBroadcast => false;
+    public NetTransferMode Mode => NetTransferMode.Reliable;
+    public LogLevel LogLevel => LogLevel.Debug;
+    public bool ShouldBuffer => false;
+
+    public void Serialize(PacketWriter writer)
+    {
+        writer.WriteUInt(RequestId);
     }
 
-    private static void WriteBoundedString(PacketWriter writer, string value)
+    public void Deserialize(PacketReader reader)
     {
-        byte[] bytes = Encoding.UTF8.GetBytes(value);
-        if (bytes.Length > MaxRunSaveJsonBytes)
-        {
-            throw new InvalidDataException(
-                $"QuickSL run save payload is too large: {bytes.Length} bytes");
-        }
-
-        writer.WriteInt(bytes.Length);
-        writer.WriteBytes(bytes, bytes.Length);
-    }
-
-    private static string ReadBoundedString(PacketReader reader)
-    {
-        int byteCount = reader.ReadInt();
-        if (byteCount is < 0 or > MaxRunSaveJsonBytes)
-        {
-            throw new InvalidDataException(
-                $"Invalid QuickSL run save payload size: {byteCount} bytes");
-        }
-
-        byte[] bytes = new byte[byteCount];
-        reader.ReadBytes(bytes, byteCount);
-        return Encoding.UTF8.GetString(bytes);
+        RequestId = reader.ReadUInt();
     }
 }
 

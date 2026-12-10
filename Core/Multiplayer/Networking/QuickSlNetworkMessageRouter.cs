@@ -1,6 +1,7 @@
 using JmcModLib.Utils;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 
 namespace QuickSL.Core;
 
@@ -22,6 +23,11 @@ internal sealed class QuickSlNetworkMessageRouter(QuickSlMultiplayerController c
 
         UnregisterHandlers();
         State.RegisteredNetService = netService;
+        if (netService.Type == NetGameType.Client)
+        {
+            netService.RegisterMessageHandler<ClientLoadJoinResponseMessage>(controller.Client.HandleNativeRunSave);
+        }
+        netService.RegisterMessageHandler<QuickSlSaveReceivedMessage>(controller.Host.HandleSaveReceived);
         netService.RegisterMessageHandler<QuickSlInitiateMessage>(controller.Host.HandleQuickSlInitiate);
         netService.RegisterMessageHandler<QuickSlInitiatePendingMessage>(controller.Client.HandleQuickSlInitiatePending);
         netService.RegisterMessageHandler<QuickSlInitiateResponseMessage>(controller.Client.HandleQuickSlInitiateResponse);
@@ -44,6 +50,11 @@ internal sealed class QuickSlNetworkMessageRouter(QuickSlMultiplayerController c
             return;
         }
 
+        if (State.RegisteredNetService.Type == NetGameType.Client)
+        {
+            State.RegisteredNetService.UnregisterMessageHandler<ClientLoadJoinResponseMessage>(controller.Client.HandleNativeRunSave);
+        }
+        State.RegisteredNetService.UnregisterMessageHandler<QuickSlSaveReceivedMessage>(controller.Host.HandleSaveReceived);
         State.RegisteredNetService.UnregisterMessageHandler<QuickSlInitiateMessage>(controller.Host.HandleQuickSlInitiate);
         State.RegisteredNetService.UnregisterMessageHandler<QuickSlInitiatePendingMessage>(controller.Client.HandleQuickSlInitiatePending);
         State.RegisteredNetService.UnregisterMessageHandler<QuickSlInitiateResponseMessage>(controller.Client.HandleQuickSlInitiateResponse);
@@ -57,6 +68,7 @@ internal sealed class QuickSlNetworkMessageRouter(QuickSlMultiplayerController c
         State.RegisteredNetService.UnregisterMessageHandler<QuickSlCancelMessage>(controller.Client.HandleQuickSlCancel);
         State.RegisteredNetService.Disconnected -= HandleRegisteredNetServiceDisconnected;
         State.RegisteredNetService = null;
+        State.ResetForDisconnected();
     }
 
     private void HandleRegisteredNetServiceDisconnected(NetErrorInfo info)

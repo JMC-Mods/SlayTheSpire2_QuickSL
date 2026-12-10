@@ -3,6 +3,7 @@ using JmcModLib.Reflection;
 using JmcModLib.Utils;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using System.Collections;
@@ -26,6 +27,36 @@ internal static class QuickSlLobbyCompat
     // 0.111 改为提供 isModded。
     private static readonly Lazy<MemberAccessor?> LoadRunLobbyPlayersAccessor = new(() =>
         FindReadableMember(typeof(LoadRunLobby), "Players", "ConnectedPlayerIds"));
+
+    // 这个原版消息的字段名一直相同，但 0.110 替换了列表元素类型。
+    private static readonly Lazy<MemberAccessor> SaveResponsePlayersAccessor = new(() =>
+        MemberAccessor.Get(typeof(ClientLoadJoinResponseMessage), "playersAlreadyConnected"));
+
+    internal static ClientLoadJoinResponseMessage CreateSaveResponse(
+        SerializableRun runSave,
+        IReadOnlyCollection<ulong> connectedPlayerIds,
+        RunLobby? runLobby)
+    {
+        MemberAccessor accessor = SaveResponsePlayersAccessor.Value;
+        object players = TypeAccessor.Get(accessor.ValueType).CreateInstance()
+            ?? throw new InvalidOperationException("无法创建原版联机读档消息的玩家列表。");
+        AddConnectedPlayers(players, connectedPlayerIds, CaptureRunLobbyPlayerStates(runLobby));
+
+        // 原版消息是结构体；在同一个装箱对象上赋值后再取回消息。
+        object response = new ClientLoadJoinResponseMessage { serializableRun = runSave };
+        accessor.SetValue(response, players);
+        return (ClientLoadJoinResponseMessage)response;
+    }
+
+    internal static ulong[] GetSaveResponsePlayerIds(ClientLoadJoinResponseMessage message)
+    {
+        if (SaveResponsePlayersAccessor.Value.GetValue(message) is not IEnumerable players)
+        {
+            throw new InvalidOperationException("原版联机读档消息缺少玩家列表。");
+        }
+
+        return [.. players.Cast<object>().Select(GetPlayerId)];
+    }
 
     internal static LoadRunLobby CreateLoadRunLobby(
         INetGameService netService,
@@ -83,9 +114,17 @@ internal static class QuickSlLobbyCompat
         }
 
         object? players = LoadRunLobbyPlayersAccessor.Value?.GetValue(loadLobby);
+        AddConnectedPlayers(players, connectedPlayerIds, playerStateById);
+    }
+
+    private static void AddConnectedPlayers(
+        object? players,
+        IEnumerable<ulong> connectedPlayerIds,
+        IReadOnlyDictionary<ulong, QuickSlLobbyPlayerState> playerStateById)
+    {
         if (players is ICollection<ulong> legacyPlayerIds)
         {
-            // 0.107.1–0.109.1：大厅仍直接保存 ulong。
+            // 0.107.1–0.109.1：大厅和读档消息都直接保存玩家 ID。
             foreach (ulong playerId in connectedPlayerIds)
             {
                 legacyPlayerIds.Add(playerId);
@@ -96,7 +135,7 @@ internal static class QuickSlLobbyCompat
 
         if (players is not IList currentPlayers)
         {
-            throw new InvalidOperationException("当前游戏版本缺少可写的 LoadRunLobby 玩家集合。");
+            throw new InvalidOperationException("当前游戏版本缺少可写的联机读档玩家集合。");
         }
 
         Type playerType = GetCollectionElementType(currentPlayers.GetType());

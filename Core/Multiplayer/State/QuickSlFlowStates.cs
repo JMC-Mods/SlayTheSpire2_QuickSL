@@ -1,4 +1,6 @@
 using JmcModLib.Utils;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Runs;
 
 namespace QuickSL.Core;
 
@@ -16,6 +18,14 @@ internal sealed class ClientInitiateState(uint clientRequestId)
     public uint ClientRequestId { get; } = clientRequestId;
 
     public uint? HostRequestId { get; set; }
+}
+
+internal sealed class ClientSaveTransfer(uint requestId)
+{
+    public uint RequestId { get; } = requestId;
+    public ulong[]? ConnectedPlayerIds { get; set; }
+    public SerializableRun? RunSave { get; set; }
+    public RunState? RunState { get; set; }
 }
 
 internal sealed class HostVoteState

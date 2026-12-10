@@ -7,34 +7,14 @@ namespace QuickSL.Core;
 
 internal sealed class QuickSlNetworkSender
 {
-    public void SendClientVote(uint requestId, bool approved)
+    public bool SendClientVote(uint requestId, bool approved)
     {
         INetGameService netService = RunManager.Instance.NetService;
-        TrySendClientMessage(netService, new QuickSlVoteMessage
+        return TrySendClientMessage(netService, new QuickSlVoteMessage
         {
             RequestId = requestId,
             Approved = approved
         });
-    }
-
-    public void SendExecute(
-        INetHostGameService hostService,
-        uint requestId,
-        IEnumerable<ulong> remotePlayerIds,
-        IReadOnlyCollection<ulong> connectedPlayerIds,
-        string runSaveJson)
-    {
-        var executeMessage = new QuickSlExecuteMessage
-        {
-            RequestId = requestId,
-            ConnectedPlayerIds = [.. connectedPlayerIds],
-            RunSaveJson = runSaveJson
-        };
-
-        foreach (ulong playerId in remotePlayerIds)
-        {
-            TrySendHostMessage(hostService, executeMessage, playerId);
-        }
     }
 
     public void SendCancel(INetHostGameService hostService, HostVoteState voteState)

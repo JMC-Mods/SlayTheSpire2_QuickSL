@@ -16,7 +16,7 @@ internal sealed class QuickSlMultiplayerController
         State = new QuickSlMultiplayerState();
         Context = new QuickSlMultiplayerContext();
         Sender = new QuickSlNetworkSender();
-        SavePayload = new QuickSlRunSavePayloadService();
+        RunSave = new QuickSlRunSaveService();
         Barrier = new QuickSlLoadBarrierCoordinator(this);
         Reloader = new QuickSlMultiplayerReloader(this);
         Host = new QuickSlHostFlow(this);
@@ -30,7 +30,7 @@ internal sealed class QuickSlMultiplayerController
 
     internal QuickSlNetworkSender Sender { get; }
 
-    internal QuickSlRunSavePayloadService SavePayload { get; }
+    internal QuickSlRunSaveService RunSave { get; }
 
     internal QuickSlLoadBarrierCoordinator Barrier { get; }
 

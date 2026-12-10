@@ -12,6 +12,10 @@ internal sealed class QuickSlMultiplayerState
 
     public HostVoteState? HostVoteState { get; set; }
 
+    public HostLoadBarrierState? SaveReceiptBarrier { get; set; }
+
+    public ClientSaveTransfer? PendingClientSave { get; set; }
+
     public HostLoadBarrierState? HostLoadBarrierState { get; set; }
 
     public HostLoadBarrierState? HostSetupBarrierState { get; set; }
@@ -29,6 +33,9 @@ internal sealed class QuickSlMultiplayerState
         HostInitiateState = null;
         HostVoteState?.Cancel(QuickSlCancelReason.InvalidState);
         HostVoteState = null;
+        SaveReceiptBarrier?.Cancel();
+        SaveReceiptBarrier = null;
+        PendingClientSave = null;
         HostLoadBarrierState?.Cancel();
         HostLoadBarrierState = null;
         HostSetupBarrierState?.Cancel();

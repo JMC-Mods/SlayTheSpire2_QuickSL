@@ -57,8 +57,6 @@ When multiplayer Quick Save Load is enabled, every player in the session must in
 5. Every player reloads the same run in a coordinated sequence.
 6. A rejection, timeout, invalid state, or transfer error cancels the operation.
 
-The current implementation transfers an uncompressed JSON save with a `1 MiB` limit.
-
 ## Compatibility
 
 For game `0.113.0`, QuickSL `1.9.0` with JmcModLib `1.10.0` or later is recommended. Multiplayer quick reload cleans up the new merchant subscriptions while retaining the compatibility path for older game versions.
